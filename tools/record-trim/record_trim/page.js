@@ -81,6 +81,10 @@ function openedFromLocalTool() {
   return location.protocol === "http:" && (location.hostname === "127.0.0.1" || location.hostname === "localhost");
 }
 
+function saveAsDocxMessage(name) {
+  return name + " 请用 Word 或 WPS 打开，选择「另存为」，格式选「Word 文档 (*.docx)」，再把新文件拖进这个页面。";
+}
+
 async function addFiles(fileList) {
   setStatus("");
   for (const file of fileList) {
@@ -105,25 +109,29 @@ async function addFiles(fileList) {
     let name = file.name;
     let buffer = new Uint8Array(await file.arrayBuffer());
     if (legacyDoc) {
+      if (buffer.length < 64) {
+        setStatus(name + " 几乎是空的。请先在爱数里把它下载到电脑，用 Word 或 WPS 打开，另存为 docx 后再拖进来。");
+        continue;
+      }
       if (isZip(buffer)) {
         name = name.replace(/\.doc$/i, ".docx");
-      } else if (!isOle(buffer)) {
-        setStatus(name + " 不是 Word 的 doc 或 docx。");
-        continue;
       } else if (!openedFromLocalTool()) {
-        setStatus(name + " 是旧版 doc。请关闭这个页面，双击「记录查阅副本.bat」后再选择。转换由本机 Word 或 WPS 完成，文件不会传到外网。");
+        setStatus(saveAsDocxMessage(name));
         continue;
       } else {
-        setStatus("正在用本机 Word 或 WPS 转换 " + name + "。文件只留在这台电脑上。");
+        setStatus(isOle(buffer)
+          ? "正在用本机 Word 或 WPS 转换 " + name + "。文件只留在这台电脑上。"
+          : name + " 不是标准的旧版 Word 文件。正在让本机 Word 或 WPS 打开它，文件不会传到外网。");
         let response;
         try {
           response = await fetch("/api/doc-to-docx", { method: "POST", body: buffer });
         } catch (error) {
-          setStatus("没能连上本机转换。请双击「记录查阅副本.bat」打开工具。");
+          setStatus("没能连上本机转换。请双击「记录查阅副本.bat」打开工具，或先另存为 docx。");
           continue;
         }
         if (!response.ok) {
-          setStatus((await response.text()) || "旧版 doc 转换失败。");
+          const detail = (await response.text()) || "";
+          setStatus(detail ? detail + " " + saveAsDocxMessage(name) : saveAsDocxMessage(name));
           continue;
         }
         buffer = new Uint8Array(await response.arrayBuffer());
