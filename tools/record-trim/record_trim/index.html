@@ -1,0 +1,508 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>记录查阅副本</title>
+  <style>
+    :root {
+      --bg: #f3f5f4;
+      --card: #ffffff;
+      --ink: #1a2420;
+      --muted: #5c6b66;
+      --line: #d5ded9;
+      --green: #0e6b4c;
+      --green-dark: #0a533b;
+      --warn: #8a5a00;
+      --warn-bg: #fff6e8;
+      --drop: #f6f7f7;
+      --keep: #eef7f2;
+      --bad: #8d2b2b;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--ink);
+      font: 16px/1.6 "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    }
+    main { max-width: 880px; margin: 0 auto; padding: 32px 20px 72px; }
+    h1 { margin: 0 0 8px; font-size: 28px; line-height: 1.3; font-weight: 650; }
+    h2 { margin: 0 0 8px; font-size: 18px; }
+    .lead { margin: 0; color: var(--muted); }
+    .panel {
+      margin-top: 20px;
+      background: var(--card);
+      border: 1px dashed var(--line);
+      border-radius: 12px;
+      padding: 18px;
+    }
+    .panel.over { border-color: var(--green); background: var(--keep); }
+    .row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+    button, .file-btn {
+      font: inherit;
+      border-radius: 8px;
+      padding: 10px 16px;
+      cursor: pointer;
+    }
+    button {
+      background: var(--green);
+      color: white;
+      border: 0;
+    }
+    button:hover { background: var(--green-dark); }
+    button.secondary, .file-btn {
+      background: white;
+      color: var(--ink);
+      border: 1px solid var(--line);
+    }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    .hint, .foot, .muted { color: var(--muted); }
+    .hint { margin: 12px 0 0; }
+    .file {
+      margin-top: 16px;
+      background: var(--card);
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      padding: 14px 16px;
+    }
+    .file-head { display: flex; justify-content: space-between; gap: 12px; align-items: center; }
+    .file-name { font-weight: 650; word-break: break-all; }
+    .section {
+      margin-top: 10px;
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      padding: 10px 12px;
+    }
+    .section.drop { background: var(--drop); }
+    .section.keep { background: var(--keep); }
+    .check { display: flex; gap: 8px; align-items: flex-start; font-weight: 650; }
+    .check input { width: 18px; height: 18px; margin-top: 4px; }
+    .meta { margin: 4px 0 0 26px; color: var(--ink); }
+    .inherit { color: var(--warn); }
+    .warn {
+      margin-top: 10px;
+      background: var(--warn-bg);
+      color: var(--warn);
+      border-radius: 8px;
+      padding: 8px 10px;
+    }
+    .error { color: var(--bad); }
+    .actions { margin-top: 18px; }
+    #action-note { margin: 8px 0 0; }
+    #result, details {
+      margin-top: 18px;
+      background: var(--card);
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      padding: 14px 16px;
+    }
+    #result ul { margin: 8px 0; padding-left: 20px; }
+    details summary { cursor: pointer; font-weight: 650; }
+    .foot { margin-top: 18px; }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <h1>记录查阅副本</h1>
+      <p class="lead">记录生效后，去掉首页（签名页）和末页（变更页），生成给同事查阅、可上传爱数的文件。中间记录原来的页眉、页脚和页码保持不动。本工具不修改原文件。</p>
+    </header>
+
+    <section class="panel" id="dropzone">
+      <div class="row">
+        <button type="button" class="secondary" id="pick">选择 Word 文件</button>
+        <button type="button" class="secondary" id="sample">用示例看效果</button>
+        <input id="file-input" type="file" accept=".docx,.docm,application/vnd.openxmlformats-officedocument.wordprocessingml.document" multiple hidden>
+      </div>
+      <p class="hint">可一次选多个。请选带签名页和变更页的 docx 原文件。文件只在这台电脑上处理，不会上传到外网。</p>
+    </section>
+
+    <div id="list"></div>
+    <p id="status" class="error" role="status"></p>
+
+    <div class="actions">
+      <button type="button" id="export" disabled>生成查阅副本</button>
+      <p id="action-note" class="muted"></p>
+    </div>
+
+    <section id="result" hidden>
+      <h2>已生成</h2>
+      <div id="result-body"></div>
+      <div class="row">
+        <button type="button" id="download" hidden>下载</button>
+      </div>
+    </section>
+
+    <details>
+      <summary>为什么在 Word 里删页，页眉页脚会变？</summary>
+      <p>首页、正文、末页的页码互不连续，是因为中间用了分节符，每一节各管各的页眉页脚。在 Word 或 WPS 里删掉末页时，分节符常常一起被删掉。分节符一旦删除，前面的正文会改用后面那一节的页面设置，页眉页脚就换成了变更页或签名页的。</p>
+      <p>这个工具不删分节符，而是另存一份只留下选中节的文件，每一节仍用自己原来的页眉、页脚、纸张和起始页码。正文中间如果还有横向页面等额外分节，会一并保留，不会被当成末页删掉。</p>
+      <p>若某一节写着“沿用第 1 节”，说明它现在显示的就是首页的页眉。查阅副本会保持这个效果。正文如果应该有自己的页眉，请先在 Word 里进入该节页眉，取消“链接到前一节”，改好后再生成。</p>
+    </details>
+
+    <p class="foot">查阅副本不能代替带签名页和变更页的受控记录。原件请仍按文件规定保存。生成后的文件请自行上传爱数。用 Word 或 WPS 打开后，如果“共几页”没有刷新，全选后按 F9。</p>
+  </main>
+  <script>
+    const items = [];
+    const list = document.getElementById("list");
+    const status = document.getElementById("status");
+    const exportBtn = document.getElementById("export");
+    const actionNote = document.getElementById("action-note");
+    const result = document.getElementById("result");
+    const resultBody = document.getElementById("result-body");
+    const downloadBtn = document.getElementById("download");
+    const fileInput = document.getElementById("file-input");
+    let downloadUrl = "";
+
+    document.getElementById("pick").addEventListener("click", () => fileInput.click());
+    fileInput.addEventListener("change", () => {
+      addFiles(fileInput.files);
+      fileInput.value = "";
+    });
+    document.getElementById("sample").addEventListener("click", loadSample);
+    exportBtn.addEventListener("click", exportAll);
+    downloadBtn.addEventListener("click", () => {
+      if (!downloadUrl) return;
+      const link = document.createElement("a");
+      link.href = downloadUrl;
+      link.download = downloadBtn.dataset.name || "查阅副本.docx";
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+    });
+
+    const dropzone = document.getElementById("dropzone");
+    dropzone.addEventListener("dragover", (event) => {
+      event.preventDefault();
+      dropzone.classList.add("over");
+    });
+    dropzone.addEventListener("dragleave", () => dropzone.classList.remove("over"));
+    dropzone.addEventListener("drop", (event) => {
+      event.preventDefault();
+      dropzone.classList.remove("over");
+      addFiles(event.dataTransfer.files);
+    });
+
+    function setStatus(message) {
+      status.textContent = message || "";
+    }
+
+    async function addFiles(fileList) {
+      setStatus("");
+      for (const file of fileList) {
+        const lower = file.name.toLowerCase();
+        if (lower.endsWith(".doc") && !lower.endsWith(".docx") && !lower.endsWith(".docm")) {
+          setStatus(file.name + " 是旧版 doc。请先另存为 docx。");
+          continue;
+        }
+        if (!lower.endsWith(".docx") && !lower.endsWith(".docm")) {
+          setStatus(file.name + " 不是 Word 的 docx 文件。");
+          continue;
+        }
+        if (file.name.includes("_查阅")) {
+          setStatus(file.name + " 已是查阅副本。请选择带签名页的原文件。");
+          continue;
+        }
+        if (file.name.startsWith("~$")) {
+          setStatus(file.name + " 是临时文件。请先关闭 Word 再选择正式文件。");
+          continue;
+        }
+        if (file.size > 80 * 1024 * 1024) {
+          setStatus(file.name + " 超过 80 MB，请分开处理。");
+          continue;
+        }
+        const buffer = await file.arrayBuffer();
+        await addItem({ name: file.name, buffer, sample: false });
+      }
+    }
+
+    async function loadSample() {
+      setStatus("");
+      const response = await fetch("/api/sample-preview");
+      const data = await response.json();
+      if (!response.ok) {
+        setStatus(data.error || "示例无法打开。");
+        return;
+      }
+      items.push({
+        id: Date.now(),
+        name: "示例记录.docx",
+        buffer: null,
+        sample: true,
+        preview: data,
+        error: "",
+        drops: new Set(data.sections.filter((section) => section.suggestedDrop).map((section) => section.index))
+      });
+      render();
+    }
+
+    async function addItem(item) {
+      const form = new FormData();
+      form.append("file", new Blob([item.buffer]), item.name);
+      const response = await fetch("/api/preview", { method: "POST", body: form });
+      const data = await response.json();
+      items.push({
+        id: Date.now() + Math.random(),
+        name: item.name,
+        buffer: item.buffer,
+        sample: false,
+        preview: response.ok ? data : null,
+        error: response.ok ? "" : (data.error || "无法读取"),
+        drops: new Set(response.ok ? data.sections.filter((section) => section.suggestedDrop).map((section) => section.index) : [])
+      });
+      render();
+    }
+
+    function render() {
+      list.replaceChildren();
+      items.forEach((item) => list.appendChild(renderItem(item)));
+      refreshNotes();
+    }
+
+    function renderItem(item) {
+      const card = document.createElement("article");
+      card.className = "file";
+      const head = document.createElement("div");
+      head.className = "file-head";
+      const title = document.createElement("div");
+      title.className = "file-name";
+      title.textContent = item.name;
+      const remove = document.createElement("button");
+      remove.type = "button";
+      remove.className = "secondary";
+      remove.textContent = "移除";
+      remove.addEventListener("click", () => {
+        const index = items.indexOf(item);
+        if (index >= 0) items.splice(index, 1);
+        render();
+      });
+      head.append(title, remove);
+      card.appendChild(head);
+
+      if (item.error) {
+        const error = document.createElement("p");
+        error.className = "error";
+        error.textContent = item.error;
+        card.appendChild(error);
+        return card;
+      }
+
+      (item.preview.warnings || []).forEach((warning) => {
+        const note = document.createElement("p");
+        note.className = "warn";
+        note.textContent = warning;
+        card.appendChild(note);
+      });
+
+      item.preview.sections.forEach((section) => {
+        const box = document.createElement("div");
+        const checked = item.drops.has(section.index);
+        box.className = "section " + (checked ? "drop" : "keep");
+        const label = document.createElement("label");
+        label.className = "check";
+        const input = document.createElement("input");
+        input.type = "checkbox";
+        input.checked = checked;
+        const caption = document.createElement("span");
+        caption.textContent = "去掉第 " + section.index + " 节";
+        label.append(input, caption);
+        input.addEventListener("change", () => {
+          if (input.checked) item.drops.add(section.index);
+          else item.drops.delete(section.index);
+          box.className = "section " + (input.checked ? "drop" : "keep");
+          refreshNotes();
+        });
+        box.appendChild(label);
+        box.appendChild(line("开头：" + section.textPreview));
+        box.appendChild(headerLine("页眉：", section.headerPreview, section.headerFrom));
+        if (section.firstHeaderPreview) {
+          box.appendChild(line("首页不同的页眉：" + section.firstHeaderPreview));
+        }
+        box.appendChild(headerLine("页脚：", section.footerPreview, section.footerFrom));
+        const start = section.pageStart === null || section.pageStart === undefined ? "接上一节" : String(section.pageStart);
+        box.appendChild(line("起始页码：" + start));
+        card.appendChild(box);
+      });
+      const live = document.createElement("p");
+      live.className = "warn";
+      live.hidden = true;
+      live.dataset.live = "1";
+      card.appendChild(live);
+      item.liveNote = live;
+      return card;
+    }
+
+    function line(text) {
+      const paragraph = document.createElement("p");
+      paragraph.className = "meta";
+      paragraph.textContent = text;
+      return paragraph;
+    }
+
+    function headerLine(label, preview, from) {
+      const paragraph = document.createElement("p");
+      paragraph.className = "meta" + (from && from !== "本节" ? " inherit" : "");
+      paragraph.textContent = from && from !== "本节"
+        ? label + preview + "（沿用" + from + "）"
+        : label + preview;
+      return paragraph;
+    }
+
+    function refreshNotes() {
+      const ready = items.filter((item) => item.preview && !item.error);
+      exportBtn.disabled = ready.length === 0;
+      exportBtn.textContent = ready.length > 1 ? "生成 " + ready.length + " 个查阅副本并打包" : "生成查阅副本";
+      if (ready.length === 0) {
+        actionNote.textContent = "";
+      } else {
+        const names = ready.map((item) => {
+          const drop = [...item.drops].sort((a, b) => a - b);
+          const keep = item.preview.sections
+            .map((section) => section.index)
+            .filter((index) => !item.drops.has(index));
+          return item.name + "：去掉第 " + (drop.join("、") || "（无）") + " 节，保留第 " + (keep.join("、") || "（无）") + " 节";
+        });
+        actionNote.textContent = names.join("；");
+      }
+      items.forEach((item) => updateLiveNote(item));
+    }
+
+    function updateLiveNote(item) {
+      if (!item.liveNote || !item.preview) return;
+      const kept = item.preview.sections.filter((section) => !item.drops.has(section.index));
+      const first = kept[0];
+      const droppedBefore = first && item.preview.sections.some((section) => section.index < first.index && item.drops.has(section.index));
+      if (droppedBefore && (first.pageStart === null || first.pageStart === undefined)) {
+        item.liveNote.hidden = false;
+        item.liveNote.textContent = "保留下来的第一节没有单独设置起始页码。去掉前面的节后，打开文件时页码通常会从 1 开始。若必须维持现在的页码，请先在原文件里设置起始页码。";
+      } else {
+        item.liveNote.hidden = true;
+        item.liveNote.textContent = "";
+      }
+    }
+
+    async function exportAll() {
+      const ready = items.filter((item) => item.preview && !item.error);
+      if (ready.length === 0) return;
+      for (const item of ready) {
+        const keep = item.preview.sections.filter((section) => !item.drops.has(section.index));
+        if (item.drops.size === 0) {
+          setStatus(item.name + " 没有勾选要去掉的节。");
+          return;
+        }
+        if (keep.length === 0) {
+          setStatus(item.name + " 不能把所有节都去掉。");
+          return;
+        }
+      }
+      exportBtn.disabled = true;
+      setStatus("");
+      result.hidden = true;
+      try {
+        if (ready.length === 1) await exportOne(ready[0]);
+        else await exportMany(ready);
+      } catch (error) {
+        setStatus(error.message || "生成失败。");
+      } finally {
+        exportBtn.disabled = false;
+      }
+    }
+
+    async function exportOne(item) {
+      let response;
+      if (item.sample) {
+        response = await fetch("/api/sample-export", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ drop: [...item.drops] })
+        });
+      } else {
+        const form = new FormData();
+        form.append("file", new Blob([item.buffer]), item.name);
+        form.append("drop", [...item.drops].join(","));
+        response = await fetch("/api/export", { method: "POST", body: form });
+      }
+      const reportHeader = response.headers.get("X-Trim-Report");
+      if (!response.ok) {
+        const data = await response.json();
+        throw new Error(data.error || "生成失败。");
+      }
+      const blob = await response.blob();
+      const report = decodeReport(reportHeader);
+      showResult(report, blob, (report && report.outputName) || "查阅副本.docx");
+    }
+
+    async function exportMany(ready) {
+      const form = new FormData();
+      form.append("plan", JSON.stringify(ready.map((item) => [...item.drops])));
+      ready.forEach((item) => {
+        const blob = item.sample ? new Blob([]) : new Blob([item.buffer]);
+        form.append("file", blob, item.sample ? "示例记录.docx" : item.name);
+      });
+      if (ready.some((item) => item.sample)) {
+        throw new Error("示例请单独生成。批量只处理你选择的 Word 文件。");
+      }
+      const response = await fetch("/api/batch", { method: "POST", body: form });
+      const reportHeader = response.headers.get("X-Trim-Report");
+      if (!response.ok) {
+        const data = await response.json();
+        const detail = (data.files || []).map((file) => file.source + "：" + (file.error || "未处理")).join("；");
+        throw new Error(data.error + (detail ? " " + detail : ""));
+      }
+      const blob = await response.blob();
+      showResult(decodeReport(reportHeader), blob, "查阅副本.zip");
+    }
+
+    function decodeReport(value) {
+      if (!value) return null;
+      const bytes = Uint8Array.from(atob(value), (char) => char.charCodeAt(0));
+      return JSON.parse(new TextDecoder().decode(bytes));
+    }
+
+    function showResult(report, blob, filename) {
+      result.hidden = false;
+      resultBody.replaceChildren();
+      if (downloadUrl) URL.revokeObjectURL(downloadUrl);
+      downloadUrl = URL.createObjectURL(blob);
+      downloadBtn.hidden = false;
+      downloadBtn.dataset.name = filename;
+      downloadBtn.textContent = "下载 " + filename;
+
+      if (report && report.files) {
+        const listEl = document.createElement("ul");
+        report.files.forEach((file) => {
+          const item = document.createElement("li");
+          if (!file.ok) {
+            item.textContent = file.source + " 未处理：" + file.error;
+          } else {
+            const headers = (file.kept || []).map((section) => "第" + section.index + "节页眉「" + section.headerPreview + "」").join("，");
+            item.textContent = file.source + " 已生成 " + file.output + "。" + headers;
+          }
+          listEl.appendChild(item);
+        });
+        resultBody.appendChild(listEl);
+      } else if (report) {
+        const paragraph = document.createElement("p");
+        const removed = (report.removed || []).map((section) => "第" + section.index + "节").join("、");
+        const kept = (report.kept || []).map((section) => {
+          return "第" + section.index + "节页眉「" + section.headerPreview + "」，页脚「" + section.footerPreview + "」";
+        }).join("；");
+        paragraph.textContent = "已去掉" + removed + "。保留" + kept + "。原文件没有被修改。";
+        resultBody.appendChild(paragraph);
+        (report.warnings || []).forEach((warning) => {
+          const note = document.createElement("p");
+          note.className = "warn";
+          note.textContent = warning;
+          resultBody.appendChild(note);
+        });
+      }
+      const tail = document.createElement("p");
+      tail.className = "muted";
+      tail.textContent = "请把下载的文件上传到爱数。查阅副本不能代替带签名页的受控记录。";
+      resultBody.appendChild(tail);
+      result.scrollIntoView({block: "start"});
+    }
+  </script>
+</body>
+</html>
