@@ -68,9 +68,20 @@ async function loadSample() {
   }
 }
 
-function isOle(data) {
-  const signature = [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1];
-  return data.length >= signature.length && signature.every((byte, index) => data[index] === byte);
+const WORD_EXTENSIONS = [".doc", ".docx", ".docm", ".dot", ".dotx", ".dotm", ".rtf", ".wps", ".wpt"];
+
+function extensionOf(name) {
+  const lower = String(name || "").toLowerCase();
+  const dot = lower.lastIndexOf(".");
+  return dot >= 0 ? lower.slice(dot) : "";
+}
+
+function outputName(name) {
+  const ext = extensionOf(name);
+  if (ext === ".docx" || ext === ".docm") return name;
+  const dot = String(name).lastIndexOf(".");
+  const stem = dot >= 0 ? String(name).slice(0, dot) : String(name);
+  return stem + ".docx";
 }
 
 function isZip(data) {
@@ -81,17 +92,29 @@ function openedFromLocalTool() {
   return location.protocol === "http:" && (location.hostname === "127.0.0.1" || location.hostname === "localhost");
 }
 
-function saveAsDocxMessage(name) {
-  return name + " 请用 Word 或 WPS 打开，选择「另存为」，格式选「Word 文档 (*.docx)」，再把新文件拖进这个页面。";
+function encodeName(text) {
+  const bytes = new TextEncoder().encode(text);
+  let binary = "";
+  for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
+  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+}
+
+async function convertWithLocalWord(name, buffer) {
+  const response = await fetch("/api/doc-to-docx?name=" + encodeName(name), {
+    method: "POST",
+    body: buffer
+  });
+  if (!response.ok) {
+    throw new Error((await response.text()) || "本机 Word 或 WPS 没有打开这个文件。");
+  }
+  return new Uint8Array(await response.arrayBuffer());
 }
 
 async function addFiles(fileList) {
   setStatus("");
   for (const file of fileList) {
-    const lower = file.name.toLowerCase();
-    const legacyDoc = lower.endsWith(".doc") && !lower.endsWith(".docx") && !lower.endsWith(".docm");
-    if (!legacyDoc && !lower.endsWith(".docx") && !lower.endsWith(".docm")) {
-      setStatus(file.name + " 不是 Word 的 doc 或 docx 文件。");
+    if (!WORD_EXTENSIONS.includes(extensionOf(file.name))) {
+      setStatus(file.name + " 请用 Word 或 WPS 打开。能打开的话，另存为 docx 后再拖进来。");
       continue;
     }
     if (file.name.includes("_查阅")) {
@@ -108,37 +131,30 @@ async function addFiles(fileList) {
     }
     let name = file.name;
     let buffer = new Uint8Array(await file.arrayBuffer());
-    if (legacyDoc) {
-      if (buffer.length < 64) {
-        setStatus(name + " 几乎是空的。请先在爱数里把它下载到电脑，用 Word 或 WPS 打开，另存为 docx 后再拖进来。");
-        continue;
-      }
-      if (isZip(buffer)) {
-        name = name.replace(/\.doc$/i, ".docx");
-      } else if (!openedFromLocalTool()) {
-        setStatus(saveAsDocxMessage(name));
-        continue;
-      } else {
-        setStatus(isOle(buffer)
-          ? "正在用本机 Word 或 WPS 转换 " + name + "。文件只留在这台电脑上。"
-          : name + " 不是标准的旧版 Word 文件。正在让本机 Word 或 WPS 打开它，文件不会传到外网。");
-        let response;
-        try {
-          response = await fetch("/api/doc-to-docx", { method: "POST", body: buffer });
-        } catch (error) {
-          setStatus("没能连上本机转换。请双击「记录查阅副本.bat」打开工具，或先另存为 docx。");
-          continue;
-        }
-        if (!response.ok) {
-          const detail = (await response.text()) || "";
-          setStatus(detail ? detail + " " + saveAsDocxMessage(name) : saveAsDocxMessage(name));
-          continue;
-        }
-        buffer = new Uint8Array(await response.arrayBuffer());
-        name = name.replace(/\.doc$/i, ".docx");
-        setStatus("");
-      }
+    if (buffer.length < 64) {
+      setStatus(name + " 几乎是空的。请先从爱数下载到电脑，用 Word 或 WPS 打开后再拖进来。");
+      continue;
     }
+    if (isZip(buffer)) {
+      await addItem(outputName(name), buffer);
+      const added = items[items.length - 1];
+      if (!added || !added.error || !openedFromLocalTool()) continue;
+      items.pop();
+      render();
+    }
+    if (!openedFromLocalTool()) {
+      setStatus(name + " 需要本机 Word 或 WPS 打开。请双击「记录查阅副本.bat」，再把这个文件拖进来。文件只在这台电脑上处理。");
+      continue;
+    }
+    setStatus("正在用本机 Word 或 WPS 打开 " + name + "。文件不会传到外网。");
+    try {
+      buffer = await convertWithLocalWord(name, buffer);
+      name = outputName(name);
+    } catch (error) {
+      setStatus((error && error.message) || "本机 Word 或 WPS 没有打开这个文件。请先关闭正在打开它的窗口，再拖一次。");
+      continue;
+    }
+    setStatus("");
     await addItem(name, buffer);
   }
 }

@@ -23,7 +23,7 @@ def build() -> str:
     body = index.split("<body>", 1)[1].split("<script>", 1)[0]
     body = body.replace(
         "本工具不修改原文件。",
-        "原文件不会被修改。doc 和 docx 都可以。请双击「记录查阅副本.bat」打开，不要在浏览器地址栏里打开程序。",
+        "原文件不会被修改。只要这台电脑的 Word 或 WPS 能打开，就可以拖进来。请双击「记录查阅副本.bat」打开。",
     )
     jszip = JSZIP.read_text(encoding="utf-8").replace("</script", "<\\/script")
     trim = TRIM.read_text(encoding="utf-8").replace("</script", "<\\/script")

@@ -111,23 +111,46 @@ function Convert-WithLibreOffice($src, $dir, $dst) {
         "--outdir", $dir,
         $src
     )
-    if ($proc.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $dst)) {
+    $produced = Join-Path $dir ([IO.Path]::GetFileNameWithoutExtension($src) + ".docx")
+    if ($proc.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $produced)) {
         $detail = ""
         if (Test-Path -LiteralPath $stderr) { $detail = [IO.File]::ReadAllText($stderr) }
         throw "LibreOffice 转换失败。$detail"
     }
-    return $true
+    return $produced
 }
 
-function Convert-DocBytes([byte[]]$inputBytes) {
+function Get-SafeLeaf([string]$token) {
+    if (-not $token) { return "source.doc" }
+    $token = $token.Replace("-", "+").Replace("_", "/")
+    switch ($token.Length % 4) {
+        2 { $token += "==" }
+        3 { $token += "=" }
+    }
+    try {
+        $text = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($token))
+    } catch {
+        return "source.doc"
+    }
+    $text = [IO.Path]::GetFileName($text)
+    if (-not $text) { return "source.doc" }
+    foreach ($char in [IO.Path]::GetInvalidFileNameChars()) {
+        $text = $text.Replace([string]$char, "_")
+    }
+    return $text
+}
+
+function Convert-DocBytes([byte[]]$inputBytes, [string]$leaf) {
     if ($inputBytes.Length -ge 2 -and $inputBytes[0] -eq 0x50 -and $inputBytes[1] -eq 0x4B) {
         return $inputBytes
     }
+    $ext = [IO.Path]::GetExtension($leaf)
+    if (-not $ext) { $ext = ".doc" }
     $dir = Join-Path ([IO.Path]::GetTempPath()) ("record-trim-" + [guid]::NewGuid().ToString("n"))
     New-Item -ItemType Directory -Path $dir | Out-Null
     try {
-        $src = Join-Path $dir "input.doc"
-        $dst = Join-Path $dir "input.docx"
+        $src = Join-Path $dir ("source" + $ext)
+        $dst = Join-Path $dir "converted.docx"
         [IO.File]::WriteAllBytes($src, $inputBytes)
         $errors = New-Object System.Collections.Generic.List[string]
         foreach ($prog in @("Word.Application", "kwps.Application", "wps.Application")) {
@@ -140,15 +163,14 @@ function Convert-DocBytes([byte[]]$inputBytes) {
             }
         }
         try {
-            if (Convert-WithLibreOffice $src $dir $dst) {
-                return [IO.File]::ReadAllBytes($dst)
-            }
+            $produced = Convert-WithLibreOffice $src $dir $dst
+            if ($produced) { return [IO.File]::ReadAllBytes($produced) }
         } catch {
             $errors.Add($_.Exception.Message) | Out-Null
         }
         $tail = ""
         if ($errors.Count -gt 0) { $tail = [Environment]::NewLine + $errors[$errors.Count - 1] }
-        throw ("这台电脑没能把 doc 转成 docx。请确认已安装 Word 或 WPS，并且文档没有密码。docx 可以直接选择。" + $tail)
+        throw ("本机 Word 或 WPS 没有打开这个文件。请确认文件没有密码，并先关闭正在打开它的窗口。" + $tail)
     } finally {
         Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue
     }
@@ -186,7 +208,7 @@ function Handle-Request($context, [string]$page) {
             return
         }
         if ($request.HttpMethod -eq "POST" -and $path -eq "/api/doc-to-docx") {
-            $converted = Convert-DocBytes (Read-RequestBody $request)
+            $converted = Convert-DocBytes (Read-RequestBody $request) (Get-SafeLeaf $request.QueryString["name"])
             Write-Bytes $response 200 "application/vnd.openxmlformats-officedocument.wordprocessingml.document" $converted
             return
         }
@@ -212,7 +234,7 @@ $listener.Start()
 [Console]::Out.WriteLine("PORT=$Port")
 [Console]::Out.Flush()
 Write-Host "记录查阅副本已打开： http://127.0.0.1:$Port/"
-Write-Host "doc 和 docx 都可以。文件只在这台电脑上处理，不会传到外网。"
+Write-Host "只要 Word 或 WPS 能打开，就可以拖进来。文件只在这台电脑上处理，不会传到外网。"
 Write-Host "用完后关闭这个窗口。"
 if (-not $NoBrowser) {
     Start-Process "http://127.0.0.1:$Port/"

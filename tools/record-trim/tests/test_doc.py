@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import base64
+import io
 import shutil
 import subprocess
 import tempfile
 import time
 import unittest
 import urllib.request
+import zipfile
 from pathlib import Path
 
 from record_trim.core import analyze_bytes
@@ -84,6 +87,19 @@ class DocConversionTests(unittest.TestCase):
                     [section.header_preview for section in analysis.sections],
                     ["签名页页眉", "批记录页眉", "变更页页眉"],
                 )
+                rtf = ("{\\rtf1\\ansi\\pard RECORD-BODY-KEEP " + ("pad " * 40) + "\\par}").encode("ascii")
+                token = base64.urlsafe_b64encode("异常情况上报记录.doc".encode()).decode().rstrip("=")
+                odd_request = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/api/doc-to-docx?name={token}",
+                    data=rtf,
+                    method="POST",
+                )
+                with urllib.request.urlopen(odd_request, timeout=60) as response:
+                    odd = response.read()
+                self.assertTrue(odd.startswith(b"PK"))
+                package = zipfile.ZipFile(io.BytesIO(odd))
+                text = b"\n".join(package.read(item) for item in package.namelist())
+                self.assertIn(b"RECORD-BODY-KEEP", text)
             finally:
                 server.kill()
                 server.wait(timeout=10)
