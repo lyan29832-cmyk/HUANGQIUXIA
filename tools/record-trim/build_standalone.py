@@ -75,19 +75,18 @@ $utf8 = New-Object Text.UTF8Encoding $true
 if (-not $?) { exit 1 }
 """.strip()
     encoded = base64.b64encode(extractor.encode("utf-16le")).decode("ascii")
+    # cmd.exe reads a bat with the system ANSI code page. Chinese text in this
+    # header is split into extra commands on a Chinese Windows PC, which is the
+    # "is not recognized as an internal or external command" window. Keep every
+    # line before the payload in ASCII. The page itself stays in Chinese.
     header = f"""@echo off
-chcp 65001 >nul
-rem 这是程序，不是网页。请按 Ctrl+S，文件名保存为 记录查阅副本.bat，保存类型选“所有文件”，然后双击保存下来的文件。
-rem 不要复制页面上的文字。doc 和 docx 都可以。文件只在本机处理，不会传到外网。
-echo 正在打开记录查阅副本。doc 和 docx 都可以。
 set "BATPATH=%~f0"
-powershell -NoProfile -STA -ExecutionPolicy Bypass -EncodedCommand {encoded}
-echo.
-echo 如果上面有红色错误，请把这个窗口留着。
-pause
+"%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -NoProfile -STA -ExecutionPolicy Bypass -EncodedCommand {encoded}
+if errorlevel 1 pause
 exit /b
 ###RECORD_TRIM_SCRIPT###
 """
+    header.encode("ascii")
     return header + payload
 
 

@@ -1,3 +1,5 @@
 @echo off
 cd /d "%~dp0"
-call "%~dp0记录查阅副本.bat"
+for %%F in (*.bat) do (
+  if /I not "%%~nxF"=="%~nx0" call "%%~fF"
+)

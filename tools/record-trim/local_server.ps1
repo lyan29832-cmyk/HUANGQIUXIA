@@ -5,6 +5,10 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+if ($env:SystemRoot) {
+    & "$env:SystemRoot\System32\chcp.com" 65001 | Out-Null
+    [Console]::OutputEncoding = New-Object Text.UTF8Encoding $false
+}
 
 function Get-PageHtml {
     if ($HtmlPath -and (Test-Path -LiteralPath $HtmlPath)) {

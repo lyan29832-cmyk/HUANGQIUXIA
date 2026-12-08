@@ -16,6 +16,8 @@ class StandaloneHtmlTests(unittest.TestCase):
         html = build()
         self.assertEqual(OUTPUT.read_text(encoding="utf-8"), html)
         self.assertEqual(LAUNCHER.read_text(encoding="utf-8"), build_launcher(html))
+        header = LAUNCHER.read_text(encoding="utf-8").split("###RECORD_TRIM_SCRIPT###", 1)[0]
+        header.encode("ascii")
 
     def test_browser_generates_middle_header(self) -> None:
         if shutil.which("google-chrome") is None and shutil.which("google-chrome-stable") is None:
