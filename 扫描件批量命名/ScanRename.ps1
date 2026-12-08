@@ -11,6 +11,7 @@ $ErrorActionPreference = 'Stop'
 
 $script:DefaultCodeLabels = @('文件编码', '文件编号', '文件代号', '文档编码', '文档编号')
 $script:DefaultNameLabels = @('文件名称', '文件标题', '文档名称', '文档标题')
+. (Join-Path $PSScriptRoot 'PageTurn.ps1')
 
 function Get-ToolRoot {
     if ($PSScriptRoot) { return $PSScriptRoot }
@@ -524,13 +525,22 @@ function Update-RenamePlan {
     }
 }
 
+function Test-RotateEnabled {
+    if ($script:Ui -and $script:Ui.Rotate) { return [bool]$script:Ui.Rotate.Checked }
+    return $true
+}
+
 function Test-CanRename {
     param($Item)
     if ($Item.Renamed) { return $false }
     if ($Item.Error) { return $false }
     if (-not $Item.NewName) { return $false }
     if (-not $Item.Code -or -not $Item.Name) { return $false }
-    if ($Item.PathTooLong -or $Item.BatchDuplicate -or $Item.TargetExists -or $Item.AlreadyNamed) { return $false }
+    if ($Item.PathTooLong -or $Item.BatchDuplicate -or $Item.TargetExists) { return $false }
+    if ($Item.AlreadyNamed) {
+        if ([int]$Item.LandscapePages -gt 0 -and (Test-RotateEnabled)) { return $true }
+        return $false
+    }
     return $true
 }
 
@@ -570,6 +580,7 @@ function New-PlanItem {
         TargetExists   = $false
         PathTooLong    = $false
         OcrText        = ''
+        LandscapePages = 0
     }
 }
 
@@ -830,6 +841,17 @@ function Invoke-SelfTest {
             Update-RenamePlan $longItems (New-Object 'System.Collections.Generic.HashSet[string]')
             Assert-True '路径过长' $longItems[0].PathTooLong
             Assert-False '过长不能命名' (Test-CanRename $longItems[0])
+
+            $turnOnly = New-Object System.Collections.Generic.List[object]
+            $readyName = 'SOP-QA-001' + '  ' + '偏差处理规程.pdf'
+            $ready = New-PlanItem 'C:\scan' $readyName 'SOP-QA-001' '偏差处理规程' '.pdf' 'label'
+            $ready.LandscapePages = 2
+            [void]$turnOnly.Add($ready)
+            Update-RenamePlan $turnOnly (New-Object 'System.Collections.Generic.HashSet[string]')
+            Assert-True '已命名但含横版可转正' (Test-CanRename $turnOnly[0])
+            $turnOnly[0].LandscapePages = 0
+            Update-RenamePlan $turnOnly (New-Object 'System.Collections.Generic.HashSet[string]')
+            Assert-False '已命名且无横版不能再改' (Test-CanRename $turnOnly[0])
         }
     }
 
@@ -842,10 +864,12 @@ function Invoke-SelfTest {
         }
     }
 
-    if ($script:TestFailures.Count -gt 0) {
+    $turnFailed = Invoke-PageTurnSelfTest
+    $totalFailed = [int]$script:TestFailures.Count + [int]$turnFailed
+    if ($totalFailed -gt 0) {
         foreach ($failure in $script:TestFailures) { Write-Host $failure }
-        Write-Host ('自检失败 {0} 项' -f $script:TestFailures.Count)
-        return [int]$script:TestFailures.Count
+        Write-Host ('自检失败 {0} 项' -f $totalFailed)
+        return $totalFailed
     }
     return 0
 }
@@ -1164,6 +1188,159 @@ function Read-FirstPageOcr {
     }
 }
 
+function Read-RandomAccessBytes {
+    param($Stream)
+    $Stream.Seek(0) | Out-Null
+    $size = [int]$Stream.Size
+    if ($size -le 0) { return (New-Object byte[] 0) }
+    $reader = New-Object Windows.Storage.Streams.DataReader ($Stream.GetInputStreamAt(0))
+    $loaded = Await-WinRt ($reader.LoadAsync([uint32]$size)) ([uint32])
+    $bytes = New-Object byte[] ([int]$loaded)
+    $method = [Windows.Storage.Streams.DataReader].GetMethod('ReadBytes')
+    $null = $method.Invoke($reader, (, $bytes))
+    $reader.Dispose()
+    return $bytes
+}
+
+function New-DrawingBitmapFromBytes {
+    param([byte[]]$Bytes)
+    Add-Type -AssemblyName System.Drawing
+    $memory = New-Object System.IO.MemoryStream(, $Bytes)
+    $temp = [System.Drawing.Bitmap]::FromStream($memory)
+    $clone = New-Object System.Drawing.Bitmap $temp
+    $temp.Dispose()
+    $memory.Dispose()
+    return $clone
+}
+
+function Get-PdfPageDrawing {
+    param([string]$Path, [int]$PageIndex)
+    $full = [System.IO.Path]::GetFullPath($Path)
+    $file = Await-WinRt ([Windows.Storage.StorageFile]::GetFileFromPathAsync($full)) ([Windows.Storage.StorageFile])
+    $pdf = Await-WinRt ([Windows.Data.Pdf.PdfDocument]::LoadFromFileAsync($file)) ([Windows.Data.Pdf.PdfDocument])
+    if ([int]$PageIndex -ge [int]$pdf.PageCount) { throw 'PDF 没有这一页' }
+    $page = $pdf.GetPage([uint32]$PageIndex)
+    $stream = New-Object Windows.Storage.Streams.InMemoryRandomAccessStream
+    try {
+        $options = New-Object Windows.Data.Pdf.PdfPageRenderOptions
+        $size = $page.Size
+        $width = [double]$size.Width
+        $height = [double]$size.Height
+        if ($width -lt 1) { $width = 1 }
+        if ($height -lt 1) { $height = 1 }
+        $target = 1600.0
+        try {
+            $maxDim = [double][Windows.Media.Ocr.OcrEngine]::MaxImageDimension
+            if ($target -gt ($maxDim - 16)) { $target = $maxDim - 16 }
+        }
+        catch {}
+        if ($width -ge $height) { $destW = $target }
+        else { $destW = $target * ($width / $height) }
+        $options.DestinationWidth = [uint32][Math]::Max(40, [Math]::Round($destW))
+        $rendered = $false
+        foreach ($method in $page.GetType().GetMethods()) {
+            if ($method.Name -eq 'RenderToStreamAsync' -and $method.GetParameters().Count -eq 2) {
+                Await-Action ($method.Invoke($page, @($stream, $options)))
+                $rendered = $true
+                break
+            }
+        }
+        if (-not $rendered) { Await-Action ($page.RenderToStreamAsync($stream)) }
+        return New-DrawingBitmapFromBytes (Read-RandomAccessBytes $stream)
+    }
+    finally {
+        if ($page) { $page.Dispose() }
+        if ($stream) { $stream.Dispose() }
+    }
+}
+
+function Get-ImagePageDrawing {
+    param([string]$Path, [int]$PageIndex)
+    Add-Type -AssemblyName System.Drawing
+    $fs = [System.IO.File]::Open($Path, 'Open', 'Read', 'ReadWrite')
+    $source = [System.Drawing.Image]::FromStream($fs, $false, $false)
+    try {
+        try { $null = $source.SelectActiveFrame([System.Drawing.Imaging.FrameDimension]::Page, $PageIndex) } catch {}
+        return (New-Object System.Drawing.Bitmap $source)
+    }
+    finally {
+        if ($source) { $source.Dispose() }
+        if ($fs) { $fs.Dispose() }
+    }
+}
+
+function Get-BitmapUprightScore {
+    param($Bitmap)
+    if (-not $script:OcrEngine) { return 0 }
+    $memory = New-Object System.IO.MemoryStream
+    try {
+        $Bitmap.Save($memory, [System.Drawing.Imaging.ImageFormat]::Png)
+        $stream = Write-BytesToRandomAccessStream ($memory.ToArray())
+        try {
+            $decoder = Await-WinRt ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
+            $software = Await-WinRt ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
+            $ocr = Invoke-OcrBitmap $software
+            return [int](Get-UprightTextScore $ocr.Words)
+        }
+        finally { if ($stream) { $stream.Dispose() } }
+    }
+    finally { if ($memory) { $memory.Dispose() } }
+}
+
+function Get-UprightDeltaForPath {
+    param([string]$Path)
+    $pages = @(Get-DocumentPageInfo $Path)
+    $index = -1
+    foreach ($page in $pages) {
+        if ($page.Landscape) { $index = [int]$page.Index; break }
+    }
+    if ($index -lt 0) { return 0 }
+    $bitmap = $null
+    $clockwise = $null
+    $counter = $null
+    try {
+        $ext = [System.IO.Path]::GetExtension($Path).ToLowerInvariant()
+        if ($ext -eq '.pdf') { $bitmap = Get-PdfPageDrawing $Path $index }
+        else { $bitmap = Get-ImagePageDrawing $Path $index }
+        if ($null -eq $bitmap) { return 90 }
+        $score0 = 0
+        try { $score0 = Get-BitmapUprightScore $bitmap } catch { $score0 = 0 }
+        if ($score0 -ge 12) { return 0 }
+        $clockwise = $bitmap.Clone()
+        $counter = $bitmap.Clone()
+        $clockwise.RotateFlip([System.Drawing.RotateFlipType]::Rotate90FlipNone)
+        $counter.RotateFlip([System.Drawing.RotateFlipType]::Rotate270FlipNone)
+        $score90 = 0
+        $score270 = 0
+        try { $score90 = Get-BitmapUprightScore $clockwise } catch { $score90 = 0 }
+        try { $score270 = Get-BitmapUprightScore $counter } catch { $score270 = 0 }
+        return [int](Select-TurnFromScores $score0 $score90 $score270)
+    }
+    catch { return 90 }
+    finally {
+        if ($clockwise) { $clockwise.Dispose() }
+        if ($counter) { $counter.Dispose() }
+        if ($bitmap) { $bitmap.Dispose() }
+    }
+}
+
+function Get-LogTurns {
+    param($Entry)
+    if ($null -eq $Entry) { return @() }
+    $prop = $Entry.PSObject.Properties['turns']
+    if (-not $prop -or $null -eq $prop.Value) { return @() }
+    return @($prop.Value)
+}
+
+function Restore-ScanTurns {
+    param([string]$Path, $Turns)
+    $notes = @($Turns)
+    $pdfNotes = @($notes | Where-Object { $_ -and [string]$_.Kind -eq 'pdf' })
+    $imageNotes = @($notes | Where-Object { $_ -and [string]$_.Kind -eq 'image' })
+    if ($pdfNotes.Count -gt 0) { Restore-PdfFileRotations $Path $pdfNotes }
+    if ($imageNotes.Count -gt 0) { Restore-RasterTurns $Path $imageNotes }
+}
+
 function Get-ShortError {
     param($ErrorRecord)
     $message = ''
@@ -1192,6 +1369,7 @@ function Read-Settings {
         includeSubfolders  = $false
         codeLabels         = ($script:DefaultCodeLabels -join '，')
         nameLabels         = ($script:DefaultNameLabels -join '，')
+        rotateLandscape    = $true
     }
     if (-not (Test-Path -LiteralPath $path)) { return $settings }
     try {
@@ -1200,6 +1378,7 @@ function Read-Settings {
         if ($null -ne $json.includeSubfolders) { $settings.includeSubfolders = [bool]$json.includeSubfolders }
         if ($json.codeLabels) { $settings.codeLabels = [string]$json.codeLabels }
         if ($json.nameLabels) { $settings.nameLabels = [string]$json.nameLabels }
+        if ($null -ne $json.rotateLandscape) { $settings.rotateLandscape = [bool]$json.rotateLandscape }
     }
     catch {}
     return $settings
@@ -1212,6 +1391,7 @@ function Save-Settings {
         includeSubfolders = [bool]$script:Ui.Subfolders.Checked
         codeLabels        = [string]$script:Ui.CodeLabels.Text
         nameLabels        = [string]$script:Ui.NameLabels.Text
+        rotateLandscape   = [bool]$script:Ui.Rotate.Checked
     }
     try { Save-JsonFile (Join-Path (Get-ToolRoot) 'settings.json') $settings } catch {}
 }
@@ -1226,7 +1406,7 @@ function Get-ActiveLabelArray {
 function Set-RowColor {
     param($Row, [string]$Status)
     $color = [System.Drawing.Color]::FromArgb(255, 235, 238)
-    if ($Status -eq '命名成功') { $color = [System.Drawing.Color]::FromArgb(232, 245, 233) }
+    if ($Status -like '命名成功*' -or $Status -like '已转正*' -or $Status -eq '横版保持原样') { $color = [System.Drawing.Color]::FromArgb(232, 245, 233) }
     elseif ($Status -eq '已识别' -or $Status -eq '手工填写') { $color = [System.Drawing.Color]::White }
     elseif ($Status -eq '已是该文件名') { $color = [System.Drawing.Color]::FromArgb(245, 245, 245) }
     elseif ($Status -like '名称按字号*') { $color = [System.Drawing.Color]::FromArgb(255, 248, 225) }
@@ -1240,7 +1420,11 @@ function Write-ItemRow {
     $Row.Cells['code'].Value = [string]$Item.Code
     $Row.Cells['name'].Value = [string]$Item.Name
     $Row.Cells['new'].Value = [string]$Item.NewName
-    $Row.Cells['status'].Value = [string]$Item.Status
+    $shown = [string]$Item.Status
+    if ($shown -notlike '命名成功*' -and $shown -notlike '已转正*' -and $shown -notlike '*横版保持*') {
+        if ([int]$Item.LandscapePages -gt 0) { $shown = $shown + '，含横版 ' + [int]$Item.LandscapePages + ' 页' }
+    }
+    $Row.Cells['status'].Value = $shown
     $Row.Cells['new'].ToolTipText = '文件编码和文件名称之间是两个空格'
     Set-RowColor $Row $Item.Status
 }
@@ -1387,7 +1571,7 @@ public static class ScanRenameDpi {
     $chkSub.Anchor = 'Top,Right'
 
     $lblHint = New-Object System.Windows.Forms.Label
-    $lblHint.Text = "新文件名 = 文件编码 + 两个空格 + 文件名称。只识别首页。请先核对表格，再命名；不会覆盖已有文件。双击原文件名可打开扫描件。"
+    $lblHint.Text = "新文件名 = 文件编码 + 两个空格 + 文件名称。只识别首页。勾选后，命名时把横版页面转成竖版。请先核对再命名，不会覆盖已有文件。双击原文件名可打开扫描件。"
     $lblHint.Location = New-Object System.Drawing.Point(12, 88)
     $lblHint.Size = New-Object System.Drawing.Size(1130, 40)
     $lblHint.Anchor = 'Top,Left,Right'
@@ -1422,8 +1606,13 @@ public static class ScanRenameDpi {
     $btnNone.Text = '全不选'
     $btnNone.Location = New-Object System.Drawing.Point(670, 142)
     $btnNone.Size = New-Object System.Drawing.Size(80, 32)
+    $chkTurn = New-Object System.Windows.Forms.CheckBox
+    $chkTurn.Text = '横版页面转为竖版'
+    $chkTurn.Location = New-Object System.Drawing.Point(760, 146)
+    $chkTurn.Size = New-Object System.Drawing.Size(180, 24)
+    $chkTurn.Checked = $true
 
-    $top.Controls.AddRange(@($lblFolder, $txtFolder, $btnBrowse, $lblCode, $txtCode, $lblName, $txtName, $chkSub, $lblHint, $btnRecognize, $btnStop, $btnRename, $btnUndo, $btnExport, $btnAll, $btnNone))
+    $top.Controls.AddRange(@($lblFolder, $txtFolder, $btnBrowse, $lblCode, $txtCode, $lblName, $txtName, $chkSub, $lblHint, $btnRecognize, $btnStop, $btnRename, $btnUndo, $btnExport, $btnAll, $btnNone, $chkTurn))
 
     $grid = New-Object System.Windows.Forms.DataGridView
     $grid.Dock = 'Fill'
@@ -1521,6 +1710,7 @@ public static class ScanRenameDpi {
         Recognize  = $btnRecognize
         Rename     = $btnRename
         Stop       = $btnStop
+        Rotate     = $chkTurn
     }
     $script:Items = New-Object System.Collections.Generic.List[object]
     $script:Existing = New-Object 'System.Collections.Generic.HashSet[string]'
@@ -1534,6 +1724,7 @@ public static class ScanRenameDpi {
     $chkSub.Checked = [bool]$saved.includeSubfolders
     $txtCode.Text = $saved.codeLabels
     $txtName.Text = $saved.nameLabels
+    $chkTurn.Checked = [bool]$saved.rotateLandscape
 
     $btnBrowse.Add_Click({
         $dialog = New-Object System.Windows.Forms.FolderBrowserDialog
@@ -1623,6 +1814,13 @@ public static class ScanRenameDpi {
         foreach ($item in $script:Items) { $item.Selected = $false }
         Update-AllRows
     })
+    $chkTurn.Add_CheckedChanged({
+        if ($script:Busy) { return }
+        foreach ($item in $script:Items) {
+            if ($item.Selected -and -not (Test-CanRename $item)) { $item.Selected = $false }
+        }
+        Update-AllRows
+    })
 
     $btnRecognize.Add_Click({
         if ($script:Busy) { return }
@@ -1671,6 +1869,7 @@ public static class ScanRenameDpi {
                     $item.Error = '文件是空的'
                 }
                 else {
+                    try { $item.LandscapePages = [int](Get-LandscapePageCount $file.FullName) } catch { $item.LandscapePages = 0 }
                     try {
                         $ocr = Read-FirstPageOcr $file.FullName
                         $item.OcrText = [string]$ocr.Text
@@ -1691,6 +1890,9 @@ public static class ScanRenameDpi {
             Update-RenamePlan $script:Items $script:Existing
             foreach ($item in $script:Items) {
                 $item.Selected = ($item.Status -eq '已识别')
+                if (-not $item.Selected -and $item.Status -eq '已是该文件名' -and (Test-CanRename $item)) {
+                    $item.Selected = $true
+                }
             }
             $script:SuppressGrid = $true
             try {
@@ -1736,7 +1938,20 @@ public static class ScanRenameDpi {
         }
         $more = ''
         if ($targets.Count -gt 5) { $more = "`r`n……共 $($targets.Count) 个" }
-        $question = "将命名 $($targets.Count) 个文件。编码和名称之间是两个空格，不会覆盖已有文件。`r`n`r`n" + ($preview -join "`r`n") + $more + "`r`n`r`n确定要改名吗？"
+        $renameCount = 0
+        $turnCount = 0
+        foreach ($item in $targets) {
+            if (-not $item.AlreadyNamed) { $renameCount++ }
+            if ((Test-RotateEnabled) -and [int]$item.LandscapePages -gt 0) { $turnCount++ }
+        }
+        $question = '将处理 ' + $targets.Count + ' 个文件。'
+        if ($renameCount -gt 0) {
+            $question = $question + ' 其中 ' + $renameCount + ' 个会按预览改名，编码和名称之间是两个空格，不会覆盖已有文件。'
+        }
+        if ($turnCount -gt 0) {
+            $question = $question + ' ' + $turnCount + ' 个含横版页面：文字侧过来的会转成竖版，文字已经横排的保持不动。'
+        }
+        $question = $question + "`r`n`r`n" + ($preview -join "`r`n") + $more + "`r`n`r`n确定继续吗？"
         $answer = Show-Box $question 'Question'
         if ($answer -ne [System.Windows.Forms.DialogResult]::Yes) { return }
 
@@ -1754,38 +1969,83 @@ public static class ScanRenameDpi {
             foreach ($item in $targets) {
                 if ($script:Cancel -or $script:Ui.Form.IsDisposed) { break }
                 $step++
-                $script:Ui.Status.Text = "正在命名 $step/$($targets.Count)：$($item.OldName)"
+                $script:Ui.Status.Text = "正在处理 $step/$($targets.Count)：$($item.OldName)"
                 $script:Ui.Progress.Value = $step
                 [System.Windows.Forms.Application]::DoEvents()
                 if (-not (Test-CanRename $item)) { continue }
-                $destination = [System.IO.Path]::Combine($item.Directory, $item.NewName)
+                $from = [string]$item.FullPath
+                $turns = @()
+                $turnError = ''
+                $kept = $false
+                if ((Test-RotateEnabled) -and [int]$item.LandscapePages -gt 0) {
+                    try {
+                        $delta = 90
+                        try { $delta = [int](Get-UprightDeltaForPath $from) } catch { $delta = 90 }
+                        if ($delta -eq 0) { $kept = $true }
+                        else {
+                            $ext = [System.IO.Path]::GetExtension($from).ToLowerInvariant()
+                            if ($ext -eq '.pdf') { $turns = @(Set-PdfFilePortrait $from $delta) }
+                            else { $turns = @(Set-RasterFilePortrait $from $delta) }
+                        }
+                    }
+                    catch { $turnError = Get-ShortError $_ }
+                }
                 try {
-                    if (Test-Path -LiteralPath $destination) { throw '目标文件已经存在' }
-                    $previousName = $item.OldName
-                    Rename-Item -LiteralPath $item.FullPath -NewName $item.NewName
-                    $from = $item.FullPath
-                    $item.FullPath = $destination
-                    $item.OldName = $item.NewName
-                    $item.Renamed = $true
+                    $to = $from
+                    $didRename = $false
+                    if (-not $item.AlreadyNamed) {
+                        $destination = [System.IO.Path]::Combine($item.Directory, $item.NewName)
+                        if (Test-Path -LiteralPath $destination) { throw '目标文件已经存在' }
+                        $previousName = $item.OldName
+                        Rename-Item -LiteralPath $from -NewName $item.NewName
+                        $to = $destination
+                        $didRename = $true
+                        $item.FullPath = $destination
+                        $item.OldName = $item.NewName
+                        $item.Renamed = $true
+                        [void]$script:Existing.Remove((Get-PlanKey $item.Directory $previousName))
+                        [void]$script:Existing.Add((Get-PlanKey $item.Directory $item.NewName))
+                    }
                     $item.Selected = $false
                     $item.Error = $null
-                    $item.Status = '命名成功'
-                    [void]$done.Add([pscustomobject]@{ from = $from; to = $destination })
-                    [void]$script:Existing.Remove((Get-PlanKey $item.Directory $previousName))
-                    [void]$script:Existing.Add((Get-PlanKey $item.Directory $item.NewName))
-                    Save-JsonFile $logPath ([pscustomobject]@{
-                        time    = (Get-Date).ToString('yyyy-MM-dd HH:mm:ss')
-                        undone  = $false
-                        entries = @($done.ToArray())
-                    })
+                    $turned = @($turns).Count
+                    if ($didRename -and $turnError) { $item.Status = '命名成功，未能转正：' + $turnError }
+                    elseif ($didRename -and $turned -gt 0) { $item.Status = '命名成功，已转正 ' + $turned + ' 页' }
+                    elseif ($didRename -and $kept) { $item.Status = '命名成功，横版保持原样' }
+                    elseif ($didRename) { $item.Status = '命名成功' }
+                    elseif ($turned -gt 0) { $item.Status = '已转正 ' + $turned + ' 页' }
+                    elseif ($turnError) { $item.Status = '未能转正：' + $turnError }
+                    elseif ($kept) { $item.Status = '横版保持原样' }
+                    if ($didRename -or $turned -gt 0) {
+                        $entry = [pscustomobject]@{ from = $from; to = $to }
+                        if ($turned -gt 0) { $entry | Add-Member -NotePropertyName turns -NotePropertyValue @($turns) -Force }
+                        [void]$done.Add($entry)
+                        Save-JsonFile $logPath ([pscustomobject]@{
+                            time    = (Get-Date).ToString('yyyy-MM-dd HH:mm:ss')
+                            undone  = $false
+                            entries = @($done.ToArray())
+                        })
+                    }
                 }
                 catch {
-                    $item.Error = '命名失败：' + (Get-ShortError $_)
+                    if (@($turns).Count -gt 0) {
+                        $entry = [pscustomobject]@{ from = $from; to = $from }
+                        $entry | Add-Member -NotePropertyName turns -NotePropertyValue @($turns) -Force
+                        [void]$done.Add($entry)
+                        Save-JsonFile $logPath ([pscustomobject]@{
+                            time    = (Get-Date).ToString('yyyy-MM-dd HH:mm:ss')
+                            undone  = $false
+                            entries = @($done.ToArray())
+                        })
+                    }
+                    $extra = ''
+                    if (@($turns).Count -gt 0) { $extra = '。页面已转动，可点撤销转回' }
+                    $item.Error = '命名失败：' + (Get-ShortError $_) + $extra
                     $item.Status = $item.Error
                 }
             }
             Update-AllRows
-            $script:Ui.Status.Text = '命名完成。成功 ' + $done.Count + ' 个。记录在「命名记录」文件夹。'
+            $script:Ui.Status.Text = '处理完成。成功 ' + $done.Count + ' 个。记录在「命名记录」文件夹。'
         }
         catch {
             Show-Box $_.Exception.Message 'Warning' | Out-Null
@@ -1825,7 +2085,13 @@ public static class ScanRenameDpi {
             return
         }
         $entries = @($picked.entries)
-        $answer = Show-Box ("撤销 $($picked.time) 的 $($entries.Count) 个文件名？") 'Question'
+        $turnFiles = 0
+        foreach ($entry in $entries) {
+            if ((Get-LogTurns $entry).Count -gt 0) { $turnFiles++ }
+        }
+        $undoText = '撤销 ' + $picked.time + ' 的 ' + $entries.Count + ' 个文件？'
+        if ($turnFiles -gt 0) { $undoText = $undoText + ' 转过的页面会转回去。' }
+        $answer = Show-Box $undoText 'Question'
         if ($answer -ne [System.Windows.Forms.DialogResult]::Yes) { return }
         $restored = 0
         $skipped = 0
@@ -1833,22 +2099,43 @@ public static class ScanRenameDpi {
             $entry = $entries[$i]
             $from = [string]$entry.from
             $to = [string]$entry.to
-            if ((Test-Path -LiteralPath $to) -and -not (Test-Path -LiteralPath $from)) {
-                try {
-                    Rename-Item -LiteralPath $to -NewName ([System.IO.Path]::GetFileName($from))
-                    $restored++
-                    foreach ($item in $script:Items) {
-                        if ($item.FullPath -eq $to) {
-                            $item.FullPath = $from
-                            $item.OldName = [System.IO.Path]::GetFileName($from)
-                            $item.Renamed = $false
-                            $item.Selected = $false
+            $notes = @(Get-LogTurns $entry)
+            $wantRename = ($from -ne $to)
+            $path = $null
+            $ok = $true
+            if ($wantRename) {
+                if ((Test-Path -LiteralPath $to) -and -not (Test-Path -LiteralPath $from)) {
+                    try {
+                        Rename-Item -LiteralPath $to -NewName ([System.IO.Path]::GetFileName($from))
+                        $path = $from
+                        $fromDir = [System.IO.Path]::GetDirectoryName($from)
+                        $toDir = [System.IO.Path]::GetDirectoryName($to)
+                        [void]$script:Existing.Remove((Get-PlanKey $toDir ([System.IO.Path]::GetFileName($to))))
+                        [void]$script:Existing.Add((Get-PlanKey $fromDir ([System.IO.Path]::GetFileName($from))))
+                        foreach ($item in $script:Items) {
+                            if ($item.FullPath -eq $to) {
+                                $item.FullPath = $from
+                                $item.OldName = [System.IO.Path]::GetFileName($from)
+                                $item.Renamed = $false
+                                $item.Selected = $false
+                            }
                         }
                     }
+                    catch { $ok = $false }
                 }
-                catch { $skipped++ }
+                elseif (Test-Path -LiteralPath $from) { $path = $from }
+                else { $ok = $false }
             }
-            else { $skipped++ }
+            elseif (Test-Path -LiteralPath $to) { $path = $to }
+            else { $ok = $false }
+            if ($notes.Count -gt 0) {
+                if ($path) {
+                    try { Restore-ScanTurns $path (, $notes) }
+                    catch { $ok = $false }
+                }
+                else { $ok = $false }
+            }
+            if ($ok) { $restored++ } else { $skipped++ }
         }
         $picked.undone = $true
         Save-JsonFile $pickedFile.FullName $picked
