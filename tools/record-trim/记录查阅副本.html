@@ -945,12 +945,17 @@ async function addFiles(fileList) {
       setStatus(name + " 需要本机 Word 或 WPS 打开。请双击「记录查阅副本.bat」，再把这个文件拖进来。文件只在这台电脑上处理。");
       continue;
     }
-    setStatus("正在用本机 Word 或 WPS 打开 " + name + "。文件不会传到外网。");
+    setStatus("正在用本机 Word 或 WPS 打开「" + name + "」。第一次会慢一些，程序窗口可能会弹出来。请等它自己关掉，不要关闭黑色窗口。文件不会传到外网。");
     try {
       buffer = await convertWithLocalWord(name, buffer);
       name = outputName(name);
     } catch (error) {
-      setStatus((error && error.message) || "本机 Word 或 WPS 没有打开这个文件。请先关闭正在打开它的窗口，再拖一次。");
+      const message = (error && error.message) || "";
+      if (!message || /failed to fetch|networkerror|load failed/i.test(message)) {
+        setStatus("转换中断了。请确认黑色窗口还开着。Word 或 WPS 如果弹出了提示，先点确定，再把文件拖一次。这份文件没有传到外网。");
+      } else {
+        setStatus(message);
+      }
       continue;
     }
     setStatus("");

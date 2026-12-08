@@ -1,7 +1,9 @@
 param(
     [string]$HtmlPath = "",
     [int]$Port = 0,
-    [switch]$NoBrowser
+    [switch]$NoBrowser,
+    [string]$ConvertInput = "",
+    [string]$ConvertOutput = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -60,7 +62,7 @@ function Convert-WithCom($progId, $src, $dst) {
     }
     $doc = $null
     try {
-        try { $app.Visible = $false } catch {}
+        try { $app.Visible = $true } catch {}
         try { $app.DisplayAlerts = 0 } catch {}
         try { $app.AutomationSecurity = 3 } catch {}
         $doc = $app.Documents.Open($src, $false, $true, $false)
@@ -140,6 +142,31 @@ function Get-SafeLeaf([string]$token) {
     return $text
 }
 
+function Convert-LocalFile([string]$src, [string]$dst) {
+    $errors = New-Object System.Collections.Generic.List[string]
+    foreach ($prog in @("kwps.Application", "wps.Application", "Word.Application")) {
+        $registered = $false
+        try { $registered = $null -ne [Type]::GetTypeFromProgID($prog) } catch { $registered = $false }
+        if (-not $registered) { continue }
+        try {
+            if (Convert-WithCom $prog $src $dst) { return }
+        } catch {
+            $errors.Add($_.Exception.Message) | Out-Null
+        }
+    }
+    $dir = Split-Path -Parent $dst
+    $produced = Convert-WithLibreOffice $src $dir $dst
+    if ($produced -and (Test-Path -LiteralPath $produced)) {
+        if ($produced -ne $dst) {
+            Copy-Item -LiteralPath $produced -Destination $dst -Force
+        }
+        return
+    }
+    $tail = ""
+    if ($errors.Count -gt 0) { $tail = [Environment]::NewLine + $errors[$errors.Count - 1] }
+    throw ("本机 Word 或 WPS 没有打开这个文件。请确认文件没有密码。如果弹出了窗口，先点确定。" + $tail)
+}
+
 function Convert-DocBytes([byte[]]$inputBytes, [string]$leaf) {
     if ($inputBytes.Length -ge 2 -and $inputBytes[0] -eq 0x50 -and $inputBytes[1] -eq 0x4B) {
         return $inputBytes
@@ -151,26 +178,38 @@ function Convert-DocBytes([byte[]]$inputBytes, [string]$leaf) {
     try {
         $src = Join-Path $dir ("source" + $ext)
         $dst = Join-Path $dir "converted.docx"
+        $log = Join-Path $dir "error.txt"
         [IO.File]::WriteAllBytes($src, $inputBytes)
-        $errors = New-Object System.Collections.Generic.List[string]
-        foreach ($prog in @("Word.Application", "kwps.Application", "wps.Application")) {
-            try {
-                if (Convert-WithCom $prog $src $dst) {
-                    return [IO.File]::ReadAllBytes($dst)
-                }
-            } catch {
-                $errors.Add($_.Exception.Message) | Out-Null
-            }
+        $shell = (Get-Process -Id $PID).Path
+        $argList = New-Object System.Collections.Generic.List[string]
+        $argList.Add("-NoProfile")
+        if ($env:SystemRoot) { $argList.Add("-STA") }
+        $argList.Add("-ExecutionPolicy")
+        $argList.Add("Bypass")
+        $argList.Add("-File")
+        $argList.Add($PSCommandPath)
+        $argList.Add("-ConvertInput")
+        $argList.Add($src)
+        $argList.Add("-ConvertOutput")
+        $argList.Add($dst)
+        $start = @{
+            FilePath = $shell
+            ArgumentList = $argList
+            PassThru = $true
         }
-        try {
-            $produced = Convert-WithLibreOffice $src $dir $dst
-            if ($produced) { return [IO.File]::ReadAllBytes($produced) }
-        } catch {
-            $errors.Add($_.Exception.Message) | Out-Null
+        if ($env:SystemRoot) { $start.WindowStyle = "Hidden" }
+        $proc = Start-Process @start
+        if (-not $proc.WaitForExit(180000)) {
+            try { $proc.Kill() } catch {}
+            throw "打开时间太长，已停止。请用 Word 或 WPS 自己打开一次这个文件，处理弹出的提示后再拖进来。黑色窗口要留着。"
         }
-        $tail = ""
-        if ($errors.Count -gt 0) { $tail = [Environment]::NewLine + $errors[$errors.Count - 1] }
-        throw ("本机 Word 或 WPS 没有打开这个文件。请确认文件没有密码，并先关闭正在打开它的窗口。" + $tail)
+        if (Test-Path -LiteralPath $dst) {
+            return [IO.File]::ReadAllBytes($dst)
+        }
+        $detail = ""
+        if (Test-Path -LiteralPath $log) { $detail = [IO.File]::ReadAllText($log) }
+        if (-not $detail) { $detail = "转换进程已退出，没有生成 docx。" }
+        throw $detail
     } finally {
         Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue
     }
@@ -217,6 +256,17 @@ function Handle-Request($context, [string]$page) {
         try { Write-Text $response 400 $_.Exception.Message } catch {}
     } finally {
         try { $response.Close() } catch {}
+    }
+}
+
+if ($ConvertInput) {
+    try {
+        Convert-LocalFile $ConvertInput $ConvertOutput
+        exit 0
+    } catch {
+        $log = Join-Path (Split-Path -Parent $ConvertOutput) "error.txt"
+        try { [IO.File]::WriteAllText($log, $_.Exception.Message) } catch {}
+        exit 1
     }
 }
 
