@@ -117,8 +117,10 @@ Word / WPS 删除分节符时，前面的正文会改用后面那一节的页眉
     var dot = name.lastIndexOf(".");
     var suffix = dot >= 0 ? name.slice(dot) : "";
     var stem = dot >= 0 ? name.slice(0, dot) : name;
-    if (suffix.toLowerCase() !== ".docx" && suffix.toLowerCase() !== ".docm") {
-      fail("请选择 Word 的 .docx 文件。旧版 .doc 需要先另存为 .docx。");
+    var lowerSuffix = suffix.toLowerCase();
+    if (lowerSuffix === ".doc") return stem + "_查阅.docx";
+    if (lowerSuffix !== ".docx" && lowerSuffix !== ".docm") {
+      fail("请选择 Word 的 .doc 或 .docx 文件。");
     }
     if (stem.slice(-3) === "_查阅") fail("这是已经生成的查阅副本。请选择带签名页和变更页的原文件。");
     return stem + "_查阅" + suffix;
@@ -131,7 +133,7 @@ Word / WPS 删除分节符时，前面的正文会改用后面那一节的页眉
   }
 
   async function readParts(data) {
-    if (looksLikeOle(data)) fail("这是旧版 .doc 文件。请在 Word 或 WPS 中另存为 .docx 后再处理。");
+    if (looksLikeOle(data)) fail("这是旧版 .doc 文件。请双击「记录查阅副本.bat」，由本机 Word 或 WPS 转换。直接打开网页时，请先另存为 .docx。");
     var zip;
     try {
       zip = await root.JSZip.loadAsync(data);

@@ -7,13 +7,15 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from build_standalone import OUTPUT, build
+from build_standalone import LAUNCHER, OUTPUT, build, build_launcher
 from record_trim.core import analyze_bytes
 
 
 class StandaloneHtmlTests(unittest.TestCase):
     def test_committed_file_matches_sources(self) -> None:
-        self.assertEqual(OUTPUT.read_text(encoding="utf-8"), build())
+        html = build()
+        self.assertEqual(OUTPUT.read_text(encoding="utf-8"), html)
+        self.assertEqual(LAUNCHER.read_text(encoding="utf-8"), build_launcher(html))
 
     def test_browser_generates_middle_header(self) -> None:
         if shutil.which("google-chrome") is None and shutil.which("google-chrome-stable") is None:
@@ -44,7 +46,7 @@ class StandaloneHtmlTests(unittest.TestCase):
                 driver.get(OUTPUT.resolve().as_uri())
                 wait = WebDriverWait(driver, 15)
                 wait.until(EC.presence_of_element_located((By.ID, "sample")))
-                self.assertIn("connect-src 'none'", driver.page_source)
+                self.assertIn("connect-src 'self'", driver.page_source)
                 driver.find_element(By.ID, "sample").click()
                 wait.until(EC.text_to_be_present_in_element((By.ID, "list"), "批记录页眉"))
                 driver.find_element(By.ID, "export").click()

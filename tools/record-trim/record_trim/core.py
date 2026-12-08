@@ -128,8 +128,14 @@ def copy_name(filename: str) -> str:
     if name.startswith("~$"):
         raise TrimError("这是 Word 正在使用的临时文件。请先关闭文档，再选择正式文件。")
     suffix = Path(name).suffix
-    if suffix.lower() not in {".docx", ".docm"}:
-        raise TrimError("请选择 Word 的 .docx 文件。旧版 .doc 需要先另存为 .docx。")
+    lowered = suffix.lower()
+    if lowered == ".doc":
+        stem = Path(name).stem
+        if stem.endswith("_查阅"):
+            raise TrimError("这是已经生成的查阅副本。请选择带签名页和变更页的原文件。")
+        return f"{stem}_查阅.docx"
+    if lowered not in {".docx", ".docm"}:
+        raise TrimError("请选择 Word 的 .doc 或 .docx 文件。")
     stem = Path(name).stem
     if stem.endswith("_查阅"):
         raise TrimError("这是已经生成的查阅副本。请选择带签名页和变更页的原文件。")
@@ -198,7 +204,7 @@ class _Package:
 
 def _load(data: bytes) -> _Package:
     if data[:8] == bytes.fromhex("D0CF11E0A1B11AE1"):
-        raise TrimError("这是旧版 .doc 文件。请在 Word 或 WPS 中另存为 .docx 后再处理。")
+        raise TrimError("这是旧版 .doc 文件。请双击「记录查阅副本.bat」，由本机 Word 或 WPS 转换。直接打开网页时，请先另存为 .docx。")
     try:
         with zipfile.ZipFile(io.BytesIO(data)) as archive:
             parts = {

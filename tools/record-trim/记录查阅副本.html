@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'; img-src data:; form-action 'none'; base-uri 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src data:; form-action 'none'; base-uri 'none'">
   <title>记录查阅副本</title>
   <style>
     :root {
@@ -108,16 +108,16 @@
   <main>
     <header>
       <h1>记录查阅副本</h1>
-      <p class="lead">记录生效后，去掉首页（签名页）和末页（变更页），生成给同事查阅、可上传爱数的文件。中间记录原来的页眉、页脚和页码保持不动。原文件不会被修改。不用安装软件：把本文件复制到任何电脑，用 Edge、Chrome 或 Firefox 打开即可。</p>
+      <p class="lead">记录生效后，去掉首页（签名页）和末页（变更页），生成给同事查阅、可上传爱数的文件。中间记录原来的页眉、页脚和页码保持不动。原文件不会被修改。doc 和 docx 都可以。请双击「记录查阅副本.bat」打开，不要在浏览器地址栏里打开程序。</p>
     </header>
 
     <section class="panel" id="dropzone">
       <div class="row">
         <button type="button" class="secondary" id="pick">选择 Word 文件</button>
         <button type="button" class="secondary" id="sample">用示例看效果</button>
-        <input id="file-input" type="file" accept=".docx,.docm,application/vnd.openxmlformats-officedocument.wordprocessingml.document" multiple hidden>
+        <input id="file-input" type="file" accept=".doc,.docx,.docm,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document" multiple hidden>
       </div>
-      <p class="hint">可一次选多个。请选带签名页和变更页的 docx 原文件。文件只在这台电脑的浏览器里处理。这个页面已禁止联网。</p>
+      <p class="hint">可一次选多个。doc 和 docx 都可以。文件只在这台电脑上处理，不会传到外网。旧版 doc 由本机 Word 或 WPS 转换。</p>
     </section>
 
     <div id="list"></div>
@@ -282,8 +282,10 @@ Word / WPS 删除分节符时，前面的正文会改用后面那一节的页眉
     var dot = name.lastIndexOf(".");
     var suffix = dot >= 0 ? name.slice(dot) : "";
     var stem = dot >= 0 ? name.slice(0, dot) : name;
-    if (suffix.toLowerCase() !== ".docx" && suffix.toLowerCase() !== ".docm") {
-      fail("请选择 Word 的 .docx 文件。旧版 .doc 需要先另存为 .docx。");
+    var lowerSuffix = suffix.toLowerCase();
+    if (lowerSuffix === ".doc") return stem + "_查阅.docx";
+    if (lowerSuffix !== ".docx" && lowerSuffix !== ".docm") {
+      fail("请选择 Word 的 .doc 或 .docx 文件。");
     }
     if (stem.slice(-3) === "_查阅") fail("这是已经生成的查阅副本。请选择带签名页和变更页的原文件。");
     return stem + "_查阅" + suffix;
@@ -296,7 +298,7 @@ Word / WPS 删除分节符时，前面的正文会改用后面那一节的页眉
   }
 
   async function readParts(data) {
-    if (looksLikeOle(data)) fail("这是旧版 .doc 文件。请在 Word 或 WPS 中另存为 .docx 后再处理。");
+    if (looksLikeOle(data)) fail("这是旧版 .doc 文件。请双击「记录查阅副本.bat」，由本机 Word 或 WPS 转换。直接打开网页时，请先另存为 .docx。");
     var zip;
     try {
       zip = await root.JSZip.loadAsync(data);
@@ -865,16 +867,26 @@ async function loadSample() {
   }
 }
 
+function isOle(data) {
+  const signature = [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1];
+  return data.length >= signature.length && signature.every((byte, index) => data[index] === byte);
+}
+
+function isZip(data) {
+  return data.length >= 2 && data[0] === 0x50 && data[1] === 0x4b;
+}
+
+function openedFromLocalTool() {
+  return location.protocol === "http:" && (location.hostname === "127.0.0.1" || location.hostname === "localhost");
+}
+
 async function addFiles(fileList) {
   setStatus("");
   for (const file of fileList) {
     const lower = file.name.toLowerCase();
-    if (lower.endsWith(".doc") && !lower.endsWith(".docx") && !lower.endsWith(".docm")) {
-      setStatus(file.name + " 是旧版 doc。请先另存为 docx。");
-      continue;
-    }
-    if (!lower.endsWith(".docx") && !lower.endsWith(".docm")) {
-      setStatus(file.name + " 不是 Word 的 docx 文件。");
+    const legacyDoc = lower.endsWith(".doc") && !lower.endsWith(".docx") && !lower.endsWith(".docm");
+    if (!legacyDoc && !lower.endsWith(".docx") && !lower.endsWith(".docm")) {
+      setStatus(file.name + " 不是 Word 的 doc 或 docx 文件。");
       continue;
     }
     if (file.name.includes("_查阅")) {
@@ -889,8 +901,36 @@ async function addFiles(fileList) {
       setStatus(file.name + " 超过 80 MB，请分开处理。");
       continue;
     }
-    const buffer = new Uint8Array(await file.arrayBuffer());
-    await addItem(file.name, buffer);
+    let name = file.name;
+    let buffer = new Uint8Array(await file.arrayBuffer());
+    if (legacyDoc) {
+      if (isZip(buffer)) {
+        name = name.replace(/\.doc$/i, ".docx");
+      } else if (!isOle(buffer)) {
+        setStatus(name + " 不是 Word 的 doc 或 docx。");
+        continue;
+      } else if (!openedFromLocalTool()) {
+        setStatus(name + " 是旧版 doc。请关闭这个页面，双击「记录查阅副本.bat」后再选择。转换由本机 Word 或 WPS 完成，文件不会传到外网。");
+        continue;
+      } else {
+        setStatus("正在用本机 Word 或 WPS 转换 " + name + "。文件只留在这台电脑上。");
+        let response;
+        try {
+          response = await fetch("/api/doc-to-docx", { method: "POST", body: buffer });
+        } catch (error) {
+          setStatus("没能连上本机转换。请双击「记录查阅副本.bat」打开工具。");
+          continue;
+        }
+        if (!response.ok) {
+          setStatus((await response.text()) || "旧版 doc 转换失败。");
+          continue;
+        }
+        buffer = new Uint8Array(await response.arrayBuffer());
+        name = name.replace(/\.doc$/i, ".docx");
+        setStatus("");
+      }
+    }
+    await addItem(name, buffer);
   }
 }
 

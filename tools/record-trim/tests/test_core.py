@@ -279,6 +279,7 @@ class TrimTests(unittest.TestCase):
 
     def test_copy_name_and_cli_do_not_touch_the_original(self):
         self.assertEqual(copy_name("批记录.docx"), "批记录_查阅.docx")
+        self.assertEqual(copy_name("批记录.doc"), "批记录_查阅.docx")
         with self.assertRaises(TrimError):
             copy_name("批记录_查阅.docx")
         with self.assertRaises(TrimError):
