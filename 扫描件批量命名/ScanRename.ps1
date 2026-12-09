@@ -1654,7 +1654,12 @@ public static class ScanRenameDpi {
     $colStatus.HeaderText = '说明'
     $colStatus.ReadOnly = $true
     $colStatus.FillWeight = 18
-    [void]$grid.Columns.AddRange(@($colUse, $colOld, $colCode, $colTitle, $colNew, $colStatus))
+    [void]$grid.Columns.Add($colUse)
+    [void]$grid.Columns.Add($colOld)
+    [void]$grid.Columns.Add($colCode)
+    [void]$grid.Columns.Add($colTitle)
+    [void]$grid.Columns.Add($colNew)
+    [void]$grid.Columns.Add($colStatus)
 
     $bottom = New-Object System.Windows.Forms.Panel
     $bottom.Size = New-Object System.Drawing.Size(1160, 170)
